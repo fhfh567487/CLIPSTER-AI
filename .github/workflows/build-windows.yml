@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -17,7 +17,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
       - name: Install dependencies
         run: npm install
       - name: Prepare bundled tools
@@ -32,10 +31,17 @@ jobs:
           Copy-Item $ffmpeg.FullName "tools/ffmpeg.exe"
       - name: Build installer
         run: npm run dist
-      - name: Upload Windows installer
+      - name: Upload Windows installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: CLIPSTER-AI-Windows
           path: dist/*.exe
           if-no-files-found: error
           retention-days: 30
+      - name: Publish preview release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: preview-${{ github.run_number }}
+          name: CLIPSTER AI Preview ${{ github.run_number }}
+          prerelease: true
+          files: dist/*.exe
