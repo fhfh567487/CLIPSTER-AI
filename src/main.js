@@ -171,31 +171,26 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
   const jobDir = path.join(outputDir, 'CLIPSTER_Highlights_' + new Date().toISOString().replace(/[:.]/g, '-'));
   fs.mkdirSync(jobDir, { recursive: true });
   analysisRunning = true;
-  const template = path.join(jobDir, 'source_%(id)s.%(ext)s');
-  send('analysis-state', { running: true, message: 'Скачиваем исходное видео…', progress: 5 });
+  const tempDir = path.join(jobDir, '.work');
+  fs.mkdirSync(tempDir, { recursive: true });
   try {
-    let downloadedPath = '';
-    const dl = await runProcess(toolPath('yt-dlp'), ['--no-playlist', '--newline', '--print', 'after_move:filepath', '--ffmpeg-location', toolPath('ffmpeg'), '-f', 'bv*+ba/best', '--merge-output-format', 'mp4', '-o', template, rawUrl], chunk => {
-      for (const line of chunk.split(/\r?\n/)) {
-        const clean = line.trim();
-        if (clean.startsWith('[')) send('analysis-log', clean.slice(0, 250));
-        if (clean && /\.(mp4|mkv|webm|mov)$/i.test(clean) && !clean.startsWith('[')) downloadedPath = clean;
-      }
-    });
-    if (!downloadedPath || !fs.existsSync(downloadedPath)) {
-      const matches = fs.readdirSync(jobDir).filter(f => /\.(mp4|mkv|webm|mov)$/i.test(f));
-      if (matches.length) downloadedPath = path.join(jobDir, matches[0]);
-    }
-    if (!downloadedPath || !fs.existsSync(downloadedPath)) throw new Error('Не удалось найти скачанное видео после загрузки.');
-    send('analysis-state', { running: true, message: 'Изучаем звук и смену сцен…', progress: 38 });
-    const probe = await runProcess(toolPath('ffmpeg'), ['-hide_banner', '-i', downloadedPath, '-f', 'null', '-'], () => {});
-    const duration = parseDuration(probe.stderr);
-    if (!duration) throw new Error('Не получилось определить длительность видео.');
-    const audio = await runProcess(toolPath('ffmpeg'), ['-hide_banner', '-i', downloadedPath, '-vn', '-af', 'silencedetect=noise=-34dB:d=1.0', '-f', 'null', '-'], () => {});
-    send('analysis-state', { running: true, message: 'Анализируем динамику изображения…', progress: 58 });
+    send('analysis-state', { running: true, message: 'Получаем данные о видео — исходник не скачивается…', progress: 3 });
+    const infoResult = await runProcess(toolPath('yt-dlp'), ['--no-playlist', '--skip-download', '--dump-single-json', rawUrl], () => {});
+    let info;
+    try { info = JSON.parse(infoResult.stdout.trim().split(/\r?\n/).filter(Boolean).pop()); }
+    catch { throw new Error('Не удалось получить информацию о видео от yt-dlp.'); }
+    const duration = Number(info.duration || 0);
+    if (!duration || !Number.isFinite(duration)) throw new Error('Не удалось определить длительность видео.');
+    send('analysis-state', { running: true, message: 'Подключаемся к видеопотоку и анализируем звук…', progress: 10 });
+    const directResult = await runProcess(toolPath('yt-dlp'), ['--no-playlist', '-g', '-f', 'best', rawUrl], () => {});
+    const streamUrl = directResult.stdout.trim().split(/\r?\n/).filter(Boolean)[0];
+    if (!streamUrl || !/^https?:\/\//i.test(streamUrl)) throw new Error('Платформа не выдала прямой адрес видеопотока.');
+    send('analysis-state', { running: true, message: 'Слушаем поток и ищем активные участки…', progress: 18 });
+    const audio = await runProcess(toolPath('ffmpeg'), ['-hide_banner', '-nostats', '-i', streamUrl, '-vn', '-af', 'silencedetect=noise=-34dB:d=1.0', '-f', 'null', '-'], () => {});
+    send('analysis-state', { running: true, message: 'Просматриваем видеопоток и ищем смены сцен…', progress: 48 });
     let sceneResult = { stderr: '' };
     try {
-      sceneResult = await runProcess(toolPath('ffmpeg'), ['-hide_banner', '-i', downloadedPath, '-an', '-vf', "select='gt(scene,0.28)',showinfo", '-f', 'null', '-'], () => {});
+      sceneResult = await runProcess(toolPath('ffmpeg'), ['-hide_banner', '-nostats', '-i', streamUrl, '-an', '-vf', "select='gt(scene,0.28)',showinfo", '-f', 'null', '-'], () => {});
     } catch (e) { sceneResult.stderr = e.message; }
     const sceneTimes = [...sceneResult.stderr.matchAll(/pts_time:([\d.]+)/g)].map(m => Number(m[1]));
     const active = parseSilence(audio.stderr, duration);
@@ -204,20 +199,33 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
       const count = Math.min(5, Math.max(1, Math.floor(duration / 90)));
       for (let i = 0; i < count; i++) candidates.push({ start: Math.max(0, duration * (i + 0.5) / count - 18), length: Math.min(36, duration), score: 50, scenes: 0 });
     }
-    send('analysis-state', { running: true, message: 'Нарезаем лучшие фрагменты…', progress: 76 });
+    send('analysis-state', { running: true, message: 'Загружаем только выбранные фрагменты и собираем клипы…', progress: 70 });
     const clips = [];
     for (let i = 0; i < candidates.length; i++) {
       const c = candidates[i];
       const out = path.join(jobDir, 'CLIP_' + String(i + 1).padStart(2, '0') + '.mp4');
-      await runProcess(toolPath('ffmpeg'), ['-y', '-ss', String(c.start), '-i', downloadedPath, '-t', String(c.length), '-vf', 'scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', out], () => {});
+      const tempPattern = path.join(tempDir, 'segment_' + String(i + 1).padStart(2, '0') + '.%(ext)s');
+      const from = Math.max(0, c.start);
+      const to = Math.min(duration, c.start + c.length);
+      try {
+        await runProcess(toolPath('yt-dlp'), ['--no-playlist', '--no-part', '--download-sections', '*' + from.toFixed(2) + '-' + to.toFixed(2), '--force-keyframes-at-cuts', '--ffmpeg-location', toolPath('ffmpeg'), '-f', 'best', '-o', tempPattern, rawUrl], () => {});
+        const segment = fs.readdirSync(tempDir).map(name => path.join(tempDir, name)).find(file => fs.statSync(file).isFile() && !file.endsWith('.part'));
+        if (!segment) throw new Error('Не удалось получить выбранный фрагмент.');
+        await runProcess(toolPath('ffmpeg'), ['-y', '-i', segment, '-vf', 'scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', out], () => {});
+        fs.unlinkSync(segment);
+      } catch (error) {
+        throw new Error('Не удалось вырезать фрагмент ' + (i + 1) + ': ' + error.message);
+      }
       clips.push({ name: path.basename(out), path: out, start: timeLabel(c.start), end: timeLabel(c.start + c.length), score: c.score, scenes: c.scenes });
-      send('analysis-state', { running: true, message: 'Готово клипов: ' + clips.length + ' из ' + candidates.length, progress: 76 + Math.round((i + 1) / candidates.length * 22) });
+      send('analysis-state', { running: true, message: 'Готово клипов: ' + clips.length + ' из ' + candidates.length, progress: 70 + Math.round((i + 1) / candidates.length * 28) });
     }
-    fs.writeFileSync(path.join(jobDir, 'highlights.json'), JSON.stringify({ source: downloadedPath, duration, clips }, null, 2), 'utf8');
-    send('analysis-complete', { folder: jobDir, clips, source: path.basename(downloadedPath) });
-    send('analysis-state', { running: false, message: 'Готово! Найдено клипов: ' + clips.length, progress: 100 });
+    fs.rmSync(tempDir, { recursive: true, force: true });
+    fs.writeFileSync(path.join(jobDir, 'highlights.json'), JSON.stringify({ source: rawUrl, title: info.title || '', duration, clips, sourceDownloadedInFull: false }, null, 2), 'utf8');
+    send('analysis-complete', { folder: jobDir, clips, source: info.title || 'VOD' });
+    send('analysis-state', { running: false, message: 'Готово! Полный исходник не сохранялся. Создано клипов: ' + clips.length, progress: 100 });
     return { folder: jobDir, clips };
   } catch (error) {
+    fs.rmSync(tempDir, { recursive: true, force: true });
     send('analysis-state', { running: false, message: 'Ошибка анализа', progress: 0 });
     send('analysis-error', error.message || String(error));
     throw error;
