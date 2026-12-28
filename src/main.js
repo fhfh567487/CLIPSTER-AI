@@ -41,6 +41,30 @@ function runProcess(command, args, onOutput) {
     child.on('close', code => code === 0 ? resolve({ stdout, stderr }) : reject(new Error((stderr || stdout || 'Process failed').slice(-2500))));
   });
 }
+function ensureOutputDirectory() {
+  // A selected drive root (for example F:\\) already exists. Calling
+  // mkdirSync on the root itself can fail with EPERM on Windows.
+  let candidate = outputDir;
+  try {
+    if (!fs.existsSync(candidate)) fs.mkdirSync(candidate, { recursive: true });
+    fs.accessSync(candidate, fs.constants.W_OK);
+    const probe = path.join(candidate, '.clipster-write-test-' + process.pid);
+    fs.writeFileSync(probe, '');
+    fs.unlinkSync(probe);
+    return candidate;
+  } catch (error) {
+    const fallback = path.join(app.getPath('videos'), 'CLIPSTER');
+    try {
+      fs.mkdirSync(fallback, { recursive: true });
+      fs.accessSync(fallback, fs.constants.W_OK);
+      outputDir = fallback;
+      send('analysis-log', 'Папка сохранения недоступна. Используем: ' + fallback);
+      return fallback;
+    } catch (fallbackError) {
+      throw new Error('Не удалось записать ни в выбранную папку, ни в папку Видео\\CLIPSTER. Проверь права доступа к диску.');
+    }
+  }
+}
 function safeName(value) {
   return String(value || 'video').replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').replace(/\s+/g, ' ').slice(0, 90).trim() || 'video';
 }
@@ -107,7 +131,7 @@ ipcMain.handle('start-recording', async (_event, rawUrl) => {
   let parsed;
   try { parsed = new URL(rawUrl); } catch { throw new Error('Вставь корректную ссылку на эфир.'); }
   if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Поддерживаются только HTTP/HTTPS ссылки.');
-  fs.mkdirSync(outputDir, { recursive: true });
+  outputDir = ensureOutputDirectory();
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   activeFile = path.join(outputDir, 'CLIPSTER_' + stamp + '.mkv');
   const args = ['--no-part', '--live-from-start', '--ffmpeg-location', toolPath('ffmpeg'), '-f', 'bv*+ba/best', '--merge-output-format', 'mkv', '-o', activeFile, rawUrl];
@@ -143,7 +167,7 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
   let parsed;
   try { parsed = new URL(rawUrl); } catch { throw new Error('Вставь корректную ссылку на видео или запись стрима.'); }
   if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Поддерживаются только HTTP/HTTPS ссылки.');
-  fs.mkdirSync(outputDir, { recursive: true });
+  outputDir = ensureOutputDirectory();
   const jobDir = path.join(outputDir, 'CLIPSTER_Highlights_' + new Date().toISOString().replace(/[:.]/g, '-'));
   fs.mkdirSync(jobDir, { recursive: true });
   analysisRunning = true;
