@@ -140,13 +140,13 @@ ipcMain.handle('stop-recording', async () => {
 
 ipcMain.handle('analyze-video', async (_event, rawUrl) => {
   if (analysisRunning) throw new Error('Анализ уже выполняется.');
-  analysisRunning = true;
   let parsed;
   try { parsed = new URL(rawUrl); } catch { throw new Error('Вставь корректную ссылку на видео или запись стрима.'); }
   if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Поддерживаются только HTTP/HTTPS ссылки.');
   fs.mkdirSync(outputDir, { recursive: true });
   const jobDir = path.join(outputDir, 'CLIPSTER_Highlights_' + new Date().toISOString().replace(/[:.]/g, '-'));
   fs.mkdirSync(jobDir, { recursive: true });
+  analysisRunning = true;
   const template = path.join(jobDir, 'source_%(id)s.%(ext)s');
   send('analysis-state', { running: true, message: 'Скачиваем исходное видео…', progress: 5 });
   try {
