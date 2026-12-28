@@ -5,7 +5,7 @@ const fs = require('fs');
 
 let win;
 let recorder = null;
-let analysisProcess = null;
+let analysisRunning = false;
 let outputDir = app.getPath('videos');
 let activeFile = null;
 let stopping = false;
@@ -29,7 +29,7 @@ function createWindow() {
 }
 app.whenReady().then(createWindow);
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
-app.on('before-quit', () => { if (recorder) recorder.kill(); if (analysisProcess) analysisProcess.kill(); });
+app.on('before-quit', () => { if (recorder) recorder.kill();  });
 
 function runProcess(command, args, onOutput) {
   return new Promise((resolve, reject) => {
@@ -139,7 +139,8 @@ ipcMain.handle('stop-recording', async () => {
 });
 
 ipcMain.handle('analyze-video', async (_event, rawUrl) => {
-  if (analysisProcess) throw new Error('Анализ уже выполняется.');
+  if (analysisRunning) throw new Error('Анализ уже выполняется.');
+  analysisRunning = true;
   let parsed;
   try { parsed = new URL(rawUrl); } catch { throw new Error('Вставь корректную ссылку на видео или запись стрима.'); }
   if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Поддерживаются только HTTP/HTTPS ссылки.');
@@ -197,7 +198,8 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
     send('analysis-error', error.message || String(error));
     throw error;
   } finally {
-    analysisProcess = null;
+    analysisRunning = false;
   }
 });
-ipcMain.handle('get-state', () => ({ outputDir, recording: !!recorder, file: activeFile, analyzing: !!analysisProcess }));
+ipcMain.handle('open-path', async (_event, target) => { if (typeof target !== 'string' || !path.isAbsolute(target)) throw new Error('Некорректный путь.'); const resolved = path.resolve(target); if (!resolved.startsWith(path.resolve(outputDir))) throw new Error('Путь вне папки CLIPSTER.'); return require('electron').shell.openPath(resolved); });
+ipcMain.handle('get-state', () => ({ outputDir, recording: !!recorder, file: activeFile, analyzing: analysisRunning }));
