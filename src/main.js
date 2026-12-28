@@ -43,7 +43,7 @@ ipcMain.handle('start-recording', async (_event, rawUrl) => {
   fs.mkdirSync(outputDir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   activeFile = path.join(outputDir, 'CLIPSTER_' + stamp + '.mkv');
-  const args = ['--no-part', '--live-from-start', '-f', 'bv*+ba/best', '--merge-output-format', 'mkv', '-o', activeFile, rawUrl];
+  const args = ['--no-part', '--live-from-start', '--ffmpeg-location', toolPath('ffmpeg'), '-f', 'bv*+ba/best', '--merge-output-format', 'mkv', '-o', activeFile, rawUrl];
   const child = spawn(toolPath('yt-dlp'), args, { windowsHide: true });
   recorder = child;
   stopping = false;
