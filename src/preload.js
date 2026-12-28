@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('clipster', {
   startRecording: url => ipcRenderer.invoke('start-recording', url),
   stopRecording: () => ipcRenderer.invoke('stop-recording'),
   analyzeVideo: url => ipcRenderer.invoke('analyze-video', url),
+  openPath: target => ipcRenderer.invoke('open-path', target),
   getState: () => ipcRenderer.invoke('get-state'),
   onState: cb => ipcRenderer.on('recording-state', (_e, value) => cb(value)),
   onLog: cb => ipcRenderer.on('log', (_e, value) => cb(value)),
