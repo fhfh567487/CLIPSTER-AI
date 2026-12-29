@@ -30,24 +30,7 @@ jobs:
           if (-not $ffmpeg) { throw "ffmpeg.exe was not found in the downloaded archive" }
           Copy-Item $ffmpeg.FullName "tools/ffmpeg.exe"
           $tdRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/lay295/TwitchDownloader/releases/latest" -Headers @{ "User-Agent" = "CLIPSTER-AI-Build" }
-          $tdAsset = $tdRelease.assets | Where-Object { $_.name -match '^TwitchDownloaderCLI-.*-Windows-x64\.zip
-      - name: Build installer
-        run: npm run dist -- --publish never
-      - name: Upload Windows installer artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: CLIPSTER-AI-Windows
-          path: dist/*.exe
-          if-no-files-found: error
-          retention-days: 30
-      - name: Publish preview release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: preview-${{ github.run_number }}
-          name: CLIPSTER AI Preview ${{ github.run_number }}
-          prerelease: true
-          files: dist/*.exe
- } | Select-Object -First 1
+          $tdAsset = $tdRelease.assets | Where-Object { $_.name -match '^TwitchDownloaderCLI-.*-Windows-x64\.zip$' } | Select-Object -First 1
           if (-not $tdAsset) { throw "TwitchDownloaderCLI Windows x64 asset was not found" }
           Invoke-WebRequest -Uri $tdAsset.browser_download_url -OutFile "twitchdownloader.zip"
           Expand-Archive -Path "twitchdownloader.zip" -DestinationPath "twitchdownloader-temp" -Force
