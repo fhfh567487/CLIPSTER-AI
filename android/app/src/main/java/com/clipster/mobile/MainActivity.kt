@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.core.content.FileProvider
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -189,7 +190,7 @@ private fun ClipsterApp(activity: ComponentActivity) {
                             TextButton(onClick = {
                                 val intent = Intent(Intent.ACTION_SEND).apply {
                                     type = "video/mp4"
-                                    putExtra(Intent.EXTRA_STREAM, Uri.fromFile(file))
+                                    putExtra(Intent.EXTRA_STREAM, FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", file))
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
                                 activity.startActivity(Intent.createChooser(intent, "Поделиться клипом"))
