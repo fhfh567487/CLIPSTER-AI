@@ -144,15 +144,57 @@ function srtStamp(seconds) {
   const h = Math.floor(ms / 3600000), m = Math.floor(ms % 3600000 / 60000), s = Math.floor(ms % 60000 / 1000), milli = ms % 1000;
   return String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0') + ':' + String(s).padStart(2,'0') + ',' + String(milli).padStart(3,'0');
 }
-function writeClipSrt(cues, start, end, file) {
+function assTime(seconds) {
+  const cs = Math.max(0, Math.round(seconds * 100));
+  const h = Math.floor(cs / 360000), m = Math.floor(cs % 360000 / 6000), sec = Math.floor(cs % 6000 / 100), centi = cs % 100;
+  return h + ':' + String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0') + '.' + String(centi).padStart(2, '0');
+}
+function assEscape(text) {
+  return String(text || '').replace(/\\/g, '\\\\').replace(/{/g, '\\{').replace(/}/g, '\\}').replace(/\r?\n/g, ' ');
+}
+function writeClipAss(cues, start, end, file) {
   const selected = cues.filter(c => c.end > start && c.start < end);
   if (!selected.length) return 0;
-  const content = selected.map((c, i) => {
-    const a = Math.max(0, c.start - start), b = Math.max(a + 0.25, Math.min(end, c.end) - start);
-    return (i + 1) + '\n' + srtStamp(a) + ' --> ' + srtStamp(b) + '\n' + c.text;
-  }).join('\n\n') + '\n';
-  fs.writeFileSync(file, content, 'utf8');
-  return selected.length;
+  const header = [
+    '[Script Info]',
+    'ScriptType: v4.00+',
+    'PlayResX: 1080',
+    'PlayResY: 1920',
+    'ScaledBorderAndShadow: yes',
+    'WrapStyle: 2',
+    '',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    'Style: Default,Arial,58,&H00FFFFFF,&H0000D7FF,&H00101018,&H80000000,-1,0,0,0,100,100,0,0,1,5,2,2,70,70,300,1',
+    '',
+    '[Events]',
+    'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text'
+  ];
+  const events = [];
+  let count = 0;
+  for (const cue of selected) {
+    const words = assEscape(cue.text).split(/\s+/).filter(Boolean);
+    if (!words.length) continue;
+    const cueStart = Math.max(0, cue.start - start);
+    const cueEnd = Math.max(cueStart + 0.25, Math.min(end, cue.end) - start);
+    const chunkSize = 5;
+    for (let offset = 0; offset < words.length; offset += chunkSize) {
+      const chunk = words.slice(offset, offset + chunkSize);
+      const chunkStart = cueStart + (cueEnd - cueStart) * offset / words.length;
+      const chunkEnd = cueStart + (cueEnd - cueStart) * Math.min(words.length, offset + chunk.length) / words.length;
+      for (let i = 0; i < chunk.length; i++) {
+        const wordStart = chunkStart + (chunkEnd - chunkStart) * i / chunk.length;
+        const wordEnd = chunkStart + (chunkEnd - chunkStart) * (i + 1) / chunk.length;
+        const line = chunk.map((word, j) => j === i
+          ? '{\\c&H0000D7FF&\\b1\\fscx108\\fscy108\\t(0,90,\\fscx100\\fscy100)}' + word + '{\\c&H00FFFFFF&\\b1}'
+          : word).join(' ');
+        events.push('Dialogue: 0,' + assTime(wordStart) + ',' + assTime(Math.max(wordStart + 0.08, wordEnd)) + ',Default,,0,0,0,,' + line);
+        count++;
+      }
+    }
+  }
+  fs.writeFileSync(file, header.concat(events).join('\n') + '\n', 'utf8');
+  return count;
 }
 function ffmpegSubtitlePath(file) {
   return path.resolve(file).replace(/\\/g, '/').replace(/^([A-Za-z]):/, '$1\\:').replace(/'/g, "\\'");
@@ -307,16 +349,16 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
         await runProcess(toolPath('yt-dlp'), ['--no-playlist', '--no-part', '--download-sections', '*' + from.toFixed(2) + '-' + to.toFixed(2), '--force-keyframes-at-cuts', '--ffmpeg-location', toolPath('ffmpeg'), '-f', 'best', '-o', tempPattern, rawUrl], () => {});
         const segment = fs.readdirSync(tempDir).map(name => path.join(tempDir, name)).find(file => fs.statSync(file).isFile() && !/\\.(?:part|vtt|srt|json)$/i.test(file));
         if (!segment) throw new Error('Не удалось получить выбранный фрагмент.');
-        const srtFile = path.join(tempDir, 'clip_' + String(i + 1).padStart(2, '0') + '.srt');
-        const subtitleCount = writeClipSrt(captions, from, to, srtFile);
+        const assFile = path.join(tempDir, 'clip_' + String(i + 1).padStart(2, '0') + '.ass');
+        const subtitleCount = writeClipAss(captions, from, to, assFile);
         const baseFilters = '[0:v]split=2[bg][fg];[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=22:10[blur];[fg]scale=1080:1920:force_original_aspect_ratio=decrease[fit];[blur][fit]overlay=(W-w)/2:(H-h)/2';
         const subtitleFilter = subtitleCount
-          ? ",subtitles=filename='" + ffmpegSubtitlePath(srtFile) + "':force_style='FontName=Arial,FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00101018,BorderStyle=1,Outline=3,Shadow=1,Alignment=2,MarginV=105'"
+          ? ",ass=filename='" + ffmpegSubtitlePath(assFile) + "'"
           : '';
         const filter = baseFilters + subtitleFilter + '[v]';
         await runProcess(toolPath('ffmpeg'), ['-y', '-i', segment, '-filter_complex', filter, '-map', '[v]', '-map', '0:a?', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', out], () => {});
         fs.unlinkSync(segment);
-        if (fs.existsSync(srtFile)) fs.unlinkSync(srtFile);
+        if (fs.existsSync(assFile)) fs.unlinkSync(assFile);
       } catch (error) {
         throw new Error('Не удалось вырезать фрагмент ' + (i + 1) + ': ' + error.message);
       }
