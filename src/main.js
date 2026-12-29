@@ -162,10 +162,20 @@ function parseChatFile(file, platform) {
   const events = [];
   for (const line of raw.split(/\r?\n/)) {
     if (!line.trim()) continue;
-    try { collectYouTubeChatEvents(JSON.parse(line), events); } catch {}
-  }
-  if (!events.length) {
-    try { collectYouTubeChatEvents(JSON.parse(raw), events); } catch {}
+    try {
+      const row = JSON.parse(line);
+      const replay = row.replayChatItemAction || row;
+      const seconds = Number(replay.videoOffsetTimeMsec || row.videoOffsetTimeMsec || 0) / 1000;
+      for (const action of replay.actions || []) {
+        const item = action.addChatItemAction?.item || action.addLiveChatTickerItemAction?.item || {};
+        const renderer = item.liveChatTextMessageRenderer || item.liveChatPaidMessageRenderer ||
+          item.liveChatMembershipItemRenderer || item.liveChatPaidStickerRenderer;
+        if (!renderer) continue;
+        const runs = renderer.message?.runs || renderer.headerSubtext?.runs || [];
+        const body = runs.map(x => x.text || x.emoji?.shortcuts?.[0] || '').join(' ').trim();
+        if (body && Number.isFinite(seconds)) events.push({ time: seconds, text: body });
+      }
+    } catch {}
   }
   return events;
 }
@@ -336,7 +346,7 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
       if (vodId && fs.existsSync(chatTool)) {
         const chatFile = path.join(tempDir, 'twitch-chat.json');
         try {
-          await runProcess(chatTool, ['chatdownload', '--id', vodId, '--log-level', 'None', '-o', chatFile, '--collision', 'Overwrite'], () => {});
+          await runProcess(chatTool, ['chatdownload', '--id', vodId, '--log-level', 'None', '--threads', '1', '-o', chatFile, '--collision', 'Overwrite'], () => {});
           chat = parseChatFile(chatFile, 'twitch');
           if (chat.length) chatStatus = 'Чат Twitch найден · ' + chat.length + ' сообщений';
         } catch (error) {
@@ -350,7 +360,7 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
       try {
         await runProcess(toolPath('yt-dlp'), [
           '--no-playlist', '--skip-download', '--write-subs', '--sub-langs', 'live_chat',
-          '--sub-format', 'json3', '-o', chatPattern, rawUrl
+          '-o', chatPattern, rawUrl
         ], () => {});
         const chatFile = fs.readdirSync(tempDir).map(name => path.join(tempDir, name))
           .find(file => /youtube-chat.*\.(?:json3|json)$/i.test(file));
