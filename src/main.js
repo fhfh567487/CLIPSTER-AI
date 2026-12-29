@@ -120,6 +120,44 @@ function timeLabel(seconds) {
   return [Math.floor(s / 3600), Math.floor(s % 3600 / 60), s % 60].map(v => String(v).padStart(2, '0')).join(':');
 }
 
+function parseVtt(text) {
+  const cues = [];
+  const stamp = /(?:(\\d+):)?(\\d{2}):(\\d{2})[.,](\\d{3})/;
+  const blocks = String(text || '').replace(/\\r/g, '').split(/\\n\\s*\\n/);
+  for (const block of blocks) {
+    const lines = block.split('\\n').map(x => x.trim()).filter(Boolean);
+    const timing = lines.findIndex(x => x.includes('-->'));
+    if (timing < 0) continue;
+    const pair = lines[timing].split('-->');
+    const parse = value => {
+      const m = value.trim().match(stamp);
+      return m ? Number(m[1] || 0) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 1000 : NaN;
+    };
+    const start = parse(pair[0]), end = parse(pair[1]);
+    const body = lines.slice(timing + 1).join(' ').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\\s+/g, ' ').trim();
+    if (Number.isFinite(start) && Number.isFinite(end) && end > start && body) cues.push({ start, end, text: body });
+  }
+  return cues;
+}
+function srtStamp(seconds) {
+  const ms = Math.max(0, Math.round(seconds * 1000));
+  const h = Math.floor(ms / 3600000), m = Math.floor(ms % 3600000 / 60000), s = Math.floor(ms % 60000 / 1000), milli = ms % 1000;
+  return String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0') + ':' + String(s).padStart(2,'0') + ',' + String(milli).padStart(3,'0');
+}
+function writeClipSrt(cues, start, end, file) {
+  const selected = cues.filter(c => c.end > start && c.start < end);
+  if (!selected.length) return 0;
+  const content = selected.map((c, i) => {
+    const a = Math.max(0, c.start - start), b = Math.max(a + 0.25, Math.min(end, c.end) - start);
+    return (i + 1) + '\\n' + srtStamp(a) + ' --> ' + srtStamp(b) + '\\n' + c.text;
+  }).join('\\n\\n') + '\\n';
+  fs.writeFileSync(file, content, 'utf8');
+  return selected.length;
+}
+function ffmpegSubtitlePath(file) {
+  return path.resolve(file).replace(/\\\\/g, '/').replace(/^([A-Za-z]):/, '$1\\\\:').replace(/'/g, "\\\\'");
+}
+
 ipcMain.handle('choose-folder', async () => {
   const result = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
   if (!result.canceled && result.filePaths[0]) outputDir = result.filePaths[0];
@@ -181,7 +219,24 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
     catch { throw new Error('Не удалось получить информацию о видео от yt-dlp.'); }
     const duration = Number(info.duration || 0);
     if (!duration || !Number.isFinite(duration)) throw new Error('Не удалось определить длительность видео.');
-    send('analysis-state', { running: true, message: 'Подключаемся к видеопотоку и анализируем звук…', progress: 10 });
+    send('analysis-state', { running: true, message: 'Ищем субтитры и подключаемся к видеопотоку…', progress: 8 });
+    let captions = [];
+    let captionStatus = 'Субтитры для этой записи не найдены';
+    try {
+      await runProcess(toolPath('yt-dlp'), [
+        '--no-playlist', '--skip-download', '--write-subs', '--write-auto-subs',
+        '--sub-langs', 'ru,ru-orig,en,en-US', '--sub-format', 'vtt/best',
+        '-o', path.join(tempDir, 'captions.%(ext)s'), rawUrl
+      ], () => {});
+      const vttFile = fs.readdirSync(tempDir).map(name => path.join(tempDir, name)).find(file => /\\.vtt$/i.test(file));
+      if (vttFile) {
+        captions = parseVtt(fs.readFileSync(vttFile, 'utf8'));
+        if (captions.length) captionStatus = 'Субтитры найдены · ' + captions.length + ' реплик';
+      }
+    } catch (error) {
+      send('analysis-log', 'Не удалось получить дорожку субтитров: ' + error.message.slice(0, 250));
+    }
+    send('analysis-state', { running: true, message: captionStatus + '. Анализируем видео…', progress: 12 });
     const directResult = await runProcess(toolPath('yt-dlp'), ['--no-playlist', '-g', '-f', 'best', rawUrl], () => {});
     const streamUrl = directResult.stdout.trim().split(/\r?\n/).filter(Boolean)[0];
     if (!streamUrl || !/^https?:\/\//i.test(streamUrl)) throw new Error('Платформа не выдала прямой адрес видеопотока.');
@@ -221,10 +276,18 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
       }
     }
     await Promise.all(Array.from({ length: 4 }, () => scanWorker()));
-    const ranked = samples.sort((a, b) => b.score - a.score);
+    const ranked = samples.map(sample => {
+      const start = Math.max(0, sample.start - 18);
+      const end = Math.min(duration, start + 42);
+      const spoken = captions.filter(c => c.end > start && c.start < end);
+      const words = spoken.map(c => c.text).join(' ').toLowerCase();
+      const speechPoints = Math.min(24, spoken.length * 1.8);
+      const reactionPoints = /\\b(вау|ого|нет|да ладно|серьёзно|жесть|ах|лол|wow|omg|no way|let's go|nice|gg)\\b/i.test(words) ? 12 : 0;
+      return { ...sample, start, length: Math.min(42, duration), score: Math.min(99, sample.score + speechPoints + reactionPoints), subtitleCues: spoken.length };
+    }).sort((a, b) => b.score - a.score);
     const candidates = [];
     for (const sample of ranked) {
-      const candidate = { start: Math.max(0, sample.start - 18), length: Math.min(42, duration), score: sample.score, scenes: sample.scenes };
+      const candidate = { start: sample.start, length: sample.length, score: sample.score, scenes: sample.scenes, subtitleCues: sample.subtitleCues };
       if (candidates.every(p => Math.abs(p.start - candidate.start) > 55)) candidates.push(candidate);
       if (candidates.length >= 5) break;
     }
@@ -244,18 +307,26 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
         await runProcess(toolPath('yt-dlp'), ['--no-playlist', '--no-part', '--download-sections', '*' + from.toFixed(2) + '-' + to.toFixed(2), '--force-keyframes-at-cuts', '--ffmpeg-location', toolPath('ffmpeg'), '-f', 'best', '-o', tempPattern, rawUrl], () => {});
         const segment = fs.readdirSync(tempDir).map(name => path.join(tempDir, name)).find(file => fs.statSync(file).isFile() && !file.endsWith('.part'));
         if (!segment) throw new Error('Не удалось получить выбранный фрагмент.');
-        await runProcess(toolPath('ffmpeg'), ['-y', '-i', segment, '-vf', 'scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', out], () => {});
+        const srtFile = path.join(tempDir, 'clip_' + String(i + 1).padStart(2, '0') + '.srt');
+        const subtitleCount = writeClipSrt(captions, from, to, srtFile);
+        const baseFilters = '[0:v]split=2[bg][fg];[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=22:10[blur];[fg]scale=1080:1920:force_original_aspect_ratio=decrease[fit];[blur][fit]overlay=(W-w)/2:(H-h)/2';
+        const subtitleFilter = subtitleCount
+          ? ",subtitles=filename='" + ffmpegSubtitlePath(srtFile) + "':force_style='FontName=Arial,FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00101018,BorderStyle=1,Outline=3,Shadow=1,Alignment=2,MarginV=105'"
+          : '';
+        const filter = baseFilters + subtitleFilter + '[v]';
+        await runProcess(toolPath('ffmpeg'), ['-y', '-i', segment, '-filter_complex', filter, '-map', '[v]', '-map', '0:a?', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', out], () => {});
         fs.unlinkSync(segment);
+        if (fs.existsSync(srtFile)) fs.unlinkSync(srtFile);
       } catch (error) {
         throw new Error('Не удалось вырезать фрагмент ' + (i + 1) + ': ' + error.message);
       }
-      clips.push({ name: path.basename(out), path: out, start: timeLabel(c.start), end: timeLabel(c.start + c.length), score: c.score, scenes: c.scenes });
+      clips.push({ name: path.basename(out), path: out, start: timeLabel(c.start), end: timeLabel(c.start + c.length), score: c.score, scenes: c.scenes, subtitles: c.subtitleCues > 0 ? 'Добавлены' : 'Нет дорожки' });
       send('analysis-state', { running: true, message: 'Готово клипов: ' + clips.length + ' из ' + candidates.length, progress: 62 + Math.round((i + 1) / candidates.length * 36) });
     }
     fs.rmSync(tempDir, { recursive: true, force: true });
-    fs.writeFileSync(path.join(jobDir, 'highlights.json'), JSON.stringify({ source: rawUrl, title: info.title || '', duration, clips, sourceDownloadedInFull: false }, null, 2), 'utf8');
+    fs.writeFileSync(path.join(jobDir, 'highlights.json'), JSON.stringify({ source: rawUrl, title: info.title || '', duration, clips, subtitles: captionStatus, sourceDownloadedInFull: false }, null, 2), 'utf8');
     send('analysis-complete', { folder: jobDir, clips, source: info.title || 'VOD' });
-    send('analysis-state', { running: false, message: 'Готово! Полный исходник не сохранялся. Создано клипов: ' + clips.length, progress: 100 });
+    send('analysis-state', { running: false, message: 'Готово! ' + captionStatus + '. Полный исходник не сохранялся. Создано клипов: ' + clips.length, progress: 100 });
     return { folder: jobDir, clips };
   } catch (error) {
     fs.rmSync(tempDir, { recursive: true, force: true });
