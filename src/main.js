@@ -317,7 +317,9 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
           inspectedAt: at,
           inspectedScore: samples[samples.length - 1].score
         });
-        if (index % 6 === 0) {
+        // Show a more continuous live view of what CLIPSTER is inspecting.
+        // Every third sample keeps the preview useful without adding a frame grab for every sample.
+        if (index % 3 === 0 || index === sampleCount - 1) {
           const previewFile = path.join(tempDir, 'preview_' + index + '.jpg');
           try {
             await runProcess(toolPath('ffmpeg'), [
