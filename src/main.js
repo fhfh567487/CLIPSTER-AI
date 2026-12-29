@@ -305,7 +305,7 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
       const to = Math.min(duration, c.start + c.length);
       try {
         await runProcess(toolPath('yt-dlp'), ['--no-playlist', '--no-part', '--download-sections', '*' + from.toFixed(2) + '-' + to.toFixed(2), '--force-keyframes-at-cuts', '--ffmpeg-location', toolPath('ffmpeg'), '-f', 'best', '-o', tempPattern, rawUrl], () => {});
-        const segment = fs.readdirSync(tempDir).map(name => path.join(tempDir, name)).find(file => fs.statSync(file).isFile() && !file.endsWith('.part'));
+        const segment = fs.readdirSync(tempDir).map(name => path.join(tempDir, name)).find(file => fs.statSync(file).isFile() && !/\\.(?:part|vtt|srt|json)$/i.test(file));
         if (!segment) throw new Error('Не удалось получить выбранный фрагмент.');
         const srtFile = path.join(tempDir, 'clip_' + String(i + 1).padStart(2, '0') + '.srt');
         const subtitleCount = writeClipSrt(captions, from, to, srtFile);
