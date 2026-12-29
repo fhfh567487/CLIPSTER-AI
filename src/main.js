@@ -10,6 +10,9 @@ let outputDir = app.getPath('videos');
 let activeFile = null;
 let stopping = false;
 
+// Conservative defaults: keep analysis responsive without monopolizing the PC.
+const RESOURCE_LIMITS = { scanWorkers: 2, scanThreads: 1, encodeThreads: 2, previewEvery: 6, previewWidth: 480 };
+
 function toolPath(name) {
   const base = app.isPackaged ? path.join(process.resourcesPath, 'tools') : path.join(__dirname, '..', 'tools');
   const exe = path.join(base, name + '.exe');
@@ -285,7 +288,7 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
     // Fast scan: sample short windows across the VOD using HTTP range seeks.
     // This avoids decoding the entire three-hour stream in real time.
     const scanStarted = Date.now();
-    const sampleCount = 30;
+    const sampleCount = 24;
     const sampleLength = 6;
     const sampleTimes = Array.from({ length: sampleCount }, (_, i) =>
       Math.max(0, Math.min(duration - sampleLength, (i + 0.5) * duration / sampleCount))
@@ -298,7 +301,7 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
         const at = sampleTimes[index];
         try {
           const result = await runProcess(toolPath('ffmpeg'), [
-            '-hide_banner', '-nostats', '-ss', at.toFixed(2), '-i', streamUrl,
+            '-hide_banner', '-nostats', '-threads', String(RESOURCE_LIMITS.scanThreads), '-filter_threads', '1', '-ss', at.toFixed(2), '-i', streamUrl,
             '-t', String(sampleLength), '-af', 'volumedetect',
             '-vf', "select='gt(scene,0.20)',showinfo", '-f', 'null', '-'
           ], () => {});
@@ -312,19 +315,19 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
         const done = samples.length;
         send('analysis-state', {
           running: true,
-          message: 'Быстрый просмотр: проверено ' + done + ' из ' + sampleCount + ' участков…',
+          message: 'Экономный анализ: проверено ' + done + ' из ' + sampleCount + ' участков…',
           progress: 18 + Math.round(done / sampleCount * 42),
           inspectedAt: at,
           inspectedScore: samples[samples.length - 1].score
         });
         // Show a more continuous live view of what CLIPSTER is inspecting.
         // Every third sample keeps the preview useful without adding a frame grab for every sample.
-        if (index % 3 === 0 || index === sampleCount - 1) {
+        if (index % RESOURCE_LIMITS.previewEvery === 0 || index === sampleCount - 1) {
           const previewFile = path.join(tempDir, 'preview_' + index + '.jpg');
           try {
             await runProcess(toolPath('ffmpeg'), [
               '-y', '-hide_banner', '-loglevel', 'error', '-ss', at.toFixed(2), '-i', streamUrl,
-              '-frames:v', '1', '-vf', 'scale=640:-2', '-q:v', '5', previewFile
+              '-frames:v', '1', '-threads', '1', '-vf', 'scale=' + RESOURCE_LIMITS.previewWidth + ':-2', '-q:v', '7', previewFile
             ]);
             const image = fs.readFileSync(previewFile).toString('base64');
             send('analysis-preview', { image: 'data:image/jpeg;base64,' + image, at, score: samples[samples.length - 1].score });
@@ -335,7 +338,7 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
         }
       }
     }
-    await Promise.all(Array.from({ length: 4 }, () => scanWorker()));
+    await Promise.all(Array.from({ length: RESOURCE_LIMITS.scanWorkers }, () => scanWorker()));
     const ranked = samples.map(sample => {
       const start = Math.max(0, sample.start - 18);
       const end = Math.min(duration, start + 42);
@@ -374,7 +377,7 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
           ? ",ass=filename='" + ffmpegSubtitlePath(assFile) + "'"
           : '';
         const filter = baseFilters + subtitleFilter + '[v]';
-        await runProcess(toolPath('ffmpeg'), ['-y', '-i', segment, '-filter_complex', filter, '-map', '[v]', '-map', '0:a?', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', out], () => {});
+        await runProcess(toolPath('ffmpeg'), ['-y', '-i', segment, '-filter_complex', filter, '-map', '[v]', '-map', '0:a?', '-c:v', 'libx264', '-threads', String(RESOURCE_LIMITS.encodeThreads), '-filter_threads', '1', '-filter_complex_threads', '1', '-preset', 'veryfast', '-crf', '23', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', out], () => {});
         fs.unlinkSync(segment);
         if (fs.existsSync(assFile)) fs.unlinkSync(assFile);
       } catch (error) {
