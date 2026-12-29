@@ -313,8 +313,24 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
         send('analysis-state', {
           running: true,
           message: 'Быстрый просмотр: проверено ' + done + ' из ' + sampleCount + ' участков…',
-          progress: 18 + Math.round(done / sampleCount * 42)
+          progress: 18 + Math.round(done / sampleCount * 42),
+          inspectedAt: at,
+          inspectedScore: samples[samples.length - 1].score
         });
+        if (index % 6 === 0) {
+          const previewFile = path.join(tempDir, 'preview_' + index + '.jpg');
+          try {
+            await runProcess(toolPath('ffmpeg'), [
+              '-y', '-hide_banner', '-loglevel', 'error', '-ss', at.toFixed(2), '-i', streamUrl,
+              '-frames:v', '1', '-vf', 'scale=640:-2', '-q:v', '5', previewFile
+            ]);
+            const image = fs.readFileSync(previewFile).toString('base64');
+            send('analysis-preview', { image: 'data:image/jpeg;base64,' + image, at, score: samples[samples.length - 1].score });
+            fs.unlinkSync(previewFile);
+          } catch (previewError) {
+            send('analysis-log', 'Не удалось обновить предпросмотр кадра: ' + previewError.message.slice(0, 120));
+          }
+        }
       }
     }
     await Promise.all(Array.from({ length: 4 }, () => scanWorker()));
