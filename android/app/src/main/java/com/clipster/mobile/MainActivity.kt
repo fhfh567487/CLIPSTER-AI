@@ -226,3 +226,5 @@ private fun CardBlock(content: @Composable ColumnScope.() -> Unit) {
         Column(Modifier.padding(16.dp), content = content)
     }
 }
+
+// Build trigger: Kotlin title string syntax fixed.
