@@ -1,5 +1,7 @@
 package com.clipster.mobile
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -20,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.io.File
 
 private val Bg = Color(0xFF0B0D12)
 private val Panel = Color(0xFF151923)
@@ -29,21 +32,33 @@ private val Muted = Color(0xFF9AA3B2)
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { ClipsterApp() }
+        setContent { ClipsterApp(this) }
     }
 }
 
 @Composable
-private fun ClipsterApp() {
-    var link by remember { mutableStateOf("") }
+private fun ClipsterApp(activity: ComponentActivity) {
+    var selectedUri by remember { mutableStateOf<Uri?>(null) }
     var fileName by remember { mutableStateOf<String?>(null) }
     var clipCount by remember { mutableFloatStateOf(5f) }
-    var subtitles by remember { mutableStateOf(true) }
-    var status by remember { mutableStateOf("Готов к работе") }
+    var status by remember { mutableStateOf("Готов к локальной обработке") }
+    var processing by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf(false) }
+    var clips by remember { mutableStateOf<List<File>>(emptyList()) }
+    val processor = remember { LocalVideoProcessor(activity) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) fileName = uri.lastPathSegment ?: "Видео выбрано"
+        if (uri != null) {
+            try {
+                activity.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) { }
+            selectedUri = uri
+            fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "Видео выбрано"
+            clips = emptyList()
+            status = "Видео выбрано. Можно запускать анализ."
+        }
     }
 
     MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Bg, surface = Panel)) {
@@ -56,33 +71,35 @@ private fun ClipsterApp() {
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text("CLIPSTER AI", fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-                    Text("умная нарезка стримов", fontSize = 12.sp, color = Muted)
+                    Text("локальная нарезка · без облака", fontSize = 12.sp, color = Muted)
                 }
-                IconButton(onClick = { info = true }) { Icon(Icons.Default.Info, "Информация", tint = Muted) }
+                IconButton(onClick = { info = true }) {
+                    Icon(Icons.Default.Info, "Информация", tint = Muted)
+                }
             }
             Spacer(Modifier.height(28.dp))
-            Text("Преврати стрим\nв лучшие моменты", fontSize = 30.sp, lineHeight = 36.sp,
+            Text("Твои лучшие моменты.
+Прямо на телефоне.", fontSize = 29.sp, lineHeight = 35.sp,
                 fontWeight = FontWeight.Bold, color = Color.White)
             Spacer(Modifier.height(8.dp))
-            Text("Добавь ссылку или выбери видео. Настрой нарезку и подготовь проект.",
+            Text("Видео не загружается на сервер. Анализ и экспорт выполняются на Galaxy.",
                 color = Muted, fontSize = 14.sp)
             Spacer(Modifier.height(24.dp))
-            Text("ИСТОЧНИК ВИДЕО", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            Text("ВИДЕОФАЙЛ", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(10.dp))
             CardBlock {
-                OutlinedTextField(
-                    value = link, onValueChange = { link = it }, modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("Ссылка на стрим или запись") },
-                    leadingIcon = { Icon(Icons.Default.Link, null) }, singleLine = true,
+                OutlinedButton(
+                    onClick = { picker.launch(arrayOf("video/*")) },
+                    modifier = Modifier.fillMaxWidth().height(54.dp),
                     shape = RoundedCornerShape(14.dp)
-                )
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(onClick = { picker.launch(arrayOf("video/*")) },
-                    modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(14.dp)) {
+                ) {
                     Icon(Icons.Default.VideoFile, null)
                     Spacer(Modifier.width(8.dp))
                     Text(fileName ?: "Выбрать видео на телефоне", maxLines = 1)
                 }
+                Spacer(Modifier.height(8.dp))
+                Text("Поддерживаются локальные видео, доступные Android.",
+                    color = Muted, fontSize = 12.sp)
             }
             Spacer(Modifier.height(20.dp))
             Text("НАСТРОЙКИ", color = Muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -91,52 +108,112 @@ private fun ClipsterApp() {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Количество клипов", color = Color.White, fontWeight = FontWeight.SemiBold)
-                        Text("От 1 до 15 лучших моментов", color = Muted, fontSize = 12.sp)
+                        Text("От 1 до 15 фрагментов", color = Muted, fontSize = 12.sp)
                     }
                     Text(clipCount.toInt().toString(), color = Accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 }
                 Slider(value = clipCount, onValueChange = { clipCount = it }, valueRange = 1f..15f, steps = 13)
                 HorizontalDivider(color = Color(0xFF303746))
+                Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Автоматические субтитры", color = Color.White, fontWeight = FontWeight.SemiBold)
-                        Text("Для готовых клипов", color = Muted, fontSize = 12.sp)
-                    }
-                    Switch(checked = subtitles, onCheckedChange = { subtitles = it })
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.CloudQueue, null, tint = Accent)
+                    Icon(Icons.Default.Phonelink, null, tint = Accent)
                     Spacer(Modifier.width(8.dp))
-                    Text("Обработка в облаке — телефон не нагружается",
-                        color = Muted, fontSize = 12.sp)
+                    Column {
+                        Text("Обработка на устройстве", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Text("Без облака и отправки видео", color = Muted, fontSize = 12.sp)
+                    }
                 }
             }
             Spacer(Modifier.height(22.dp))
-            Button(onClick = {
-                status = if (link.isBlank() && fileName == null)
-                    "Сначала добавь ссылку или выбери видео"
-                else "Источник выбран. Облачный анализатор ещё не подключён."
-            }, modifier = Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(16.dp)) {
-                Icon(Icons.Default.AutoAwesome, null)
+            Button(
+                enabled = selectedUri != null && !processing,
+                onClick = {
+                    val uri = selectedUri ?: return@Button
+                    processing = true
+                    clips = emptyList()
+                    status = "Запускаю локальный анализ…"
+                    processor.analyzeAndExport(
+                        uri = uri,
+                        maxClips = clipCount.toInt(),
+                        onStatus = { message -> activity.runOnUiThread { status = message } },
+                        onFinished = { files ->
+                            activity.runOnUiThread {
+                                processing = false
+                                clips = files
+                                status = "Готово! Создано клипов: ${files.size}"
+                            }
+                        },
+                        onError = { message ->
+                            activity.runOnUiThread {
+                                processing = false
+                                status = "Ошибка: $message"
+                            }
+                        }
+                    )
+                },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                if (processing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        color = Color.White,
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Icon(Icons.Default.AutoAwesome, null)
+                }
                 Spacer(Modifier.width(9.dp))
-                Text("Найти лучшие моменты", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text(if (processing) "Обрабатываю…" else "Найти и сохранить клипы",
+                    fontSize = 16.sp, fontWeight = FontWeight.Bold)
             }
             Spacer(Modifier.height(12.dp))
             CardBlock {
                 Text(status, color = Color.White, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(4.dp))
-                Text("Мобильная версия 0.1.0 · анализатор будет подключён отдельно",
-                    color = Muted, fontSize = 12.sp)
+                Text(
+                    "Первый локальный алгоритм ищет резкие изменения изображения и вырезает фрагменты вокруг них. Это ещё не распознавание речи и не анализ смеха.",
+                    color = Muted, fontSize = 12.sp
+                )
+                if (clips.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("ГОТОВЫЕ ФАЙЛЫ", color = Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    clips.forEachIndexed { index, file ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Movie, null, tint = Muted)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Клип ${index + 1}", color = Color.White, modifier = Modifier.weight(1f))
+                            TextButton(onClick = {
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "video/mp4"
+                                    putExtra(Intent.EXTRA_STREAM, Uri.fromFile(file))
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                activity.startActivity(Intent.createChooser(intent, "Поделиться клипом"))
+                            }) { Text("Поделиться") }
+                        }
+                    }
+                    Text(
+                        "Файлы сохранены в Android/data/com.clipster.mobile/files/Movies/CLIPSTER",
+                        color = Muted, fontSize = 10.sp
+                    )
+                }
             }
             Spacer(Modifier.height(22.dp))
-            Text("CLIPSTER AI · MOBILE", color = Color(0xFF626B7A), fontSize = 11.sp,
+            Text("CLIPSTER AI · LOCAL 0.2.0", color = Color(0xFF626B7A), fontSize = 11.sp,
                 modifier = Modifier.align(Alignment.CenterHorizontally))
         }
         if (info) AlertDialog(
             onDismissRequest = { info = false },
-            title = { Text("CLIPSTER AI") },
-            text = { Text("Это первая Android-сборка интерфейса. Настоящий анализ видео, чата и реакции стримера, создание субтитров и экспорт клипов требуют облачного backend-сервера. Эта версия пока не отправляет видео и не выполняет анализ.") },
+            title = { Text("CLIPSTER AI · Local") },
+            text = {
+                Text(
+                    "Видео обрабатывается локально. Эта ранняя версия использует анализ визуальных изменений между кадрами и экспортирует выбранные отрезки. Автоматические субтитры, распознавание речи, смеха и чата пока не реализованы."
+                )
+            },
             confirmButton = { TextButton(onClick = { info = false }) { Text("Понятно") } }
         )
     }
