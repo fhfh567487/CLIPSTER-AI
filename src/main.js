@@ -118,6 +118,68 @@ function makeCandidates(active, sceneTimes, duration) {
   }
   return picked.sort((a, b) => a.start - b.start);
 }
+
+function detectPlatform(rawUrl) {
+  const host = new URL(rawUrl).hostname.toLowerCase();
+  if (host.includes('twitch.tv')) return 'twitch';
+  if (host.includes('youtube.com') || host === 'youtu.be' || host.endsWith('.youtube.com')) return 'youtube';
+  return 'other';
+}
+function extractTwitchVideoId(rawUrl) {
+  const u = new URL(rawUrl);
+  const match = u.pathname.match(/\/videos\/(\d+)/i);
+  return match ? match[1] : null;
+}
+function collectYouTubeChatEvents(value, out) {
+  if (!value || typeof value !== 'object') return;
+  if (Array.isArray(value)) { for (const item of value) collectYouTubeChatEvents(item, out); return; }
+  const renderer = value.liveChatTextMessageRenderer || value.liveChatPaidMessageRenderer ||
+    value.liveChatMembershipItemRenderer || value.liveChatPaidStickerRenderer;
+  if (renderer) {
+    const offset = Number(renderer.timestampText?.simpleText || 0);
+    const offsetMs = Number(renderer.timestampUsec || 0) / 1000;
+    const videoOffset = Number(renderer.videoOffsetTimeMsec || 0);
+    const textRuns = renderer.message?.runs || renderer.headerSubtext?.runs || [];
+    const body = textRuns.map(x => x.text || x.emoji?.shortcuts?.[0] || '').join(' ').trim();
+    const seconds = videoOffset ? videoOffset / 1000 : offsetMs ? offsetMs / 1000 : offset;
+    if (body && Number.isFinite(seconds)) out.push({ time: seconds, text: body });
+  }
+  for (const [key, child] of Object.entries(value)) {
+    if (key === 'liveChatTextMessageRenderer' || key === 'liveChatPaidMessageRenderer' ||
+        key === 'liveChatMembershipItemRenderer' || key === 'liveChatPaidStickerRenderer') continue;
+    collectYouTubeChatEvents(child, out);
+  }
+}
+function parseChatFile(file, platform) {
+  if (!file || !fs.existsSync(file)) return [];
+  const raw = fs.readFileSync(file, 'utf8');
+  if (platform === 'twitch') {
+    const data = JSON.parse(raw);
+    return (data.comments || []).filter(c => c && c.message && c.message.body)
+      .map(c => ({ time: Number(c.content_offset_seconds || 0), text: String(c.message.body) }))
+      .filter(c => Number.isFinite(c.time));
+  }
+  const events = [];
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try { collectYouTubeChatEvents(JSON.parse(line), events); } catch {}
+  }
+  if (!events.length) {
+    try { collectYouTubeChatEvents(JSON.parse(raw), events); } catch {}
+  }
+  return events;
+}
+function scoreChatWindow(chat, start, end) {
+  const messages = chat.filter(m => m.time >= start && m.time <= end);
+  const laughter = messages.filter(m => /(?:а?ха){2,}|ахах+|хехе+|лол|lmao|lol|rofl|😂|🤣|💀|kekw|lul|omegalul/i.test(m.text));
+  const density = messages.length / Math.max(1, (end - start) / 10);
+  return {
+    count: messages.length,
+    laughter: laughter.length,
+    points: Math.min(24, Math.round(density * 2.2 + laughter.length * 3.5))
+  };
+}
+
 function timeLabel(seconds) {
   const s = Math.max(0, Math.floor(seconds));
   return [Math.floor(s / 3600), Math.floor(s % 3600 / 60), s % 60].map(v => String(v).padStart(2, '0')).join(':');
@@ -265,6 +327,43 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
     const duration = Number(info.duration || 0);
     if (!duration || !Number.isFinite(duration)) throw new Error('Не удалось определить длительность видео.');
     send('analysis-state', { running: true, message: 'Ищем субтитры и подключаемся к видеопотоку…', progress: 8 });
+    const platform = detectPlatform(rawUrl);
+    let chat = [];
+    let chatStatus = platform === 'other' ? 'Чат: платформа не поддерживается' : 'Чат: не удалось получить';
+    if (platform === 'twitch') {
+      const vodId = extractTwitchVideoId(rawUrl);
+      const chatTool = toolPath('TwitchDownloaderCLI');
+      if (vodId && fs.existsSync(chatTool)) {
+        const chatFile = path.join(tempDir, 'twitch-chat.json');
+        try {
+          await runProcess(chatTool, ['chatdownload', '--id', vodId, '--log-level', 'None', '-o', chatFile, '--collision', 'Overwrite'], () => {});
+          chat = parseChatFile(chatFile, 'twitch');
+          if (chat.length) chatStatus = 'Чат Twitch найден · ' + chat.length + ' сообщений';
+        } catch (error) {
+          send('analysis-log', 'Не удалось получить чат Twitch: ' + error.message.slice(0, 220));
+        }
+      } else if (!fs.existsSync(chatTool)) {
+        send('analysis-log', 'Модуль чтения чата Twitch не найден в сборке.');
+      }
+    } else if (platform === 'youtube') {
+      const chatPattern = path.join(tempDir, 'youtube-chat.%(ext)s');
+      try {
+        await runProcess(toolPath('yt-dlp'), [
+          '--no-playlist', '--skip-download', '--write-subs', '--sub-langs', 'live_chat',
+          '--sub-format', 'json3', '-o', chatPattern, rawUrl
+        ], () => {});
+        const chatFile = fs.readdirSync(tempDir).map(name => path.join(tempDir, name))
+          .find(file => /youtube-chat.*\.(?:json3|json)$/i.test(file));
+        if (chatFile) {
+          chat = parseChatFile(chatFile, 'youtube');
+          if (chat.length) chatStatus = 'Чат YouTube найден · ' + chat.length + ' сообщений';
+        }
+      } catch (error) {
+        send('analysis-log', 'Чат YouTube недоступен для этой записи: ' + error.message.slice(0, 220));
+      }
+    }
+    send('analysis-log', chatStatus);
+
     let captions = [];
     let captionStatus = 'Субтитры для этой записи не найдены';
     try {
@@ -345,12 +444,20 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
       const spoken = captions.filter(c => c.end > start && c.start < end);
       const words = spoken.map(c => c.text).join(' ').toLowerCase();
       const speechPoints = Math.min(24, spoken.length * 1.8);
+      const chatReaction = scoreChatWindow(chat, start, end);
+      const streamerLaugh = /\b(?:а?ха){2,}|ахах+|хах+|хехе+|\[?laugh(?:s|ing)?\]?|сме[её]тся|смех\b/i.test(words);
+      const streamerLaughPoints = streamerLaugh ? 14 : 0;
       const reactionPoints = /\b(вау|ого|нет|да ладно|серьёзно|жесть|ах|лол|wow|omg|no way|let's go|nice|gg)\b/i.test(words) ? 12 : 0;
-      return { ...sample, start, length: Math.min(42, duration), score: Math.min(99, sample.score + speechPoints + reactionPoints), subtitleCues: spoken.length };
+      return { ...sample, start, length: Math.min(42, duration), score: Math.min(99, sample.score + speechPoints + reactionPoints + chatReaction.points + streamerLaughPoints), subtitleCues: spoken.length, chatMessages: chatReaction.count, chatLaughs: chatReaction.laughter, streamerLaugh };
     }).sort((a, b) => b.score - a.score);
     const candidates = [];
     for (const sample of ranked) {
-      const candidate = { start: sample.start, length: sample.length, score: sample.score, scenes: sample.scenes, subtitleCues: sample.subtitleCues };
+      const reasons = [];
+      if (sample.chatLaughs) reasons.push('чат смеётся (' + sample.chatLaughs + ')');
+      else if (sample.chatMessages >= 8) reasons.push('чат оживился (' + sample.chatMessages + ')');
+      if (sample.streamerLaugh) reasons.push('смех стримера по субтитрам');
+      if (!reasons.length && sample.subtitleCues) reasons.push('активная речь');
+      const candidate = { start: sample.start, length: sample.length, score: sample.score, scenes: sample.scenes, subtitleCues: sample.subtitleCues, chatMessages: sample.chatMessages, chatLaughs: sample.chatLaughs, streamerLaugh: sample.streamerLaugh, reason: reasons.join(' · ') || 'динамика видео' };
       if (candidates.every(p => Math.abs(p.start - candidate.start) > 55)) candidates.push(candidate);
       if (candidates.length >= 5) break;
     }
@@ -383,13 +490,13 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
       } catch (error) {
         throw new Error('Не удалось вырезать фрагмент ' + (i + 1) + ': ' + error.message);
       }
-      clips.push({ name: path.basename(out), path: out, start: timeLabel(c.start), end: timeLabel(c.start + c.length), score: c.score, scenes: c.scenes, subtitles: c.subtitleCues > 0 ? 'Добавлены' : 'Нет дорожки' });
+      clips.push({ name: path.basename(out), path: out, start: timeLabel(c.start), end: timeLabel(c.start + c.length), score: c.score, scenes: c.scenes, subtitles: c.subtitleCues > 0 ? 'Добавлены' : 'Нет дорожки', chatMessages: c.chatMessages || 0, chatLaughs: c.chatLaughs || 0, reason: c.reason || 'динамика видео' });
       send('analysis-state', { running: true, message: 'Готово клипов: ' + clips.length + ' из ' + candidates.length, progress: 62 + Math.round((i + 1) / candidates.length * 36) });
     }
     fs.rmSync(tempDir, { recursive: true, force: true });
-    fs.writeFileSync(path.join(jobDir, 'highlights.json'), JSON.stringify({ source: rawUrl, title: info.title || '', duration, clips, subtitles: captionStatus, sourceDownloadedInFull: false }, null, 2), 'utf8');
+    fs.writeFileSync(path.join(jobDir, 'highlights.json'), JSON.stringify({ source: rawUrl, title: info.title || '', duration, clips, subtitles: captionStatus, chat: chatStatus, chatMessages: chat.length, sourceDownloadedInFull: false }, null, 2), 'utf8');
     send('analysis-complete', { folder: jobDir, clips, source: info.title || 'VOD' });
-    send('analysis-state', { running: false, message: 'Готово! ' + captionStatus + '. Полный исходник не сохранялся. Создано клипов: ' + clips.length, progress: 100 });
+    send('analysis-state', { running: false, message: 'Готово! ' + captionStatus + '. ' + chatStatus + '. Полный исходник не сохранялся. Создано клипов: ' + clips.length, progress: 100 });
     return { folder: jobDir, clips };
   } catch (error) {
     fs.rmSync(tempDir, { recursive: true, force: true });
