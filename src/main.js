@@ -122,10 +122,10 @@ function timeLabel(seconds) {
 
 function parseVtt(text) {
   const cues = [];
-  const stamp = /(?:(\\d+):)?(\\d{2}):(\\d{2})[.,](\\d{3})/;
-  const blocks = String(text || '').replace(/\\r/g, '').split(/\\n\\s*\\n/);
+  const stamp = /(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})/;
+  const blocks = String(text || '').replace(/\r/g, '').split(/\n\s*\n/);
   for (const block of blocks) {
-    const lines = block.split('\\n').map(x => x.trim()).filter(Boolean);
+    const lines = block.split('\n').map(x => x.trim()).filter(Boolean);
     const timing = lines.findIndex(x => x.includes('-->'));
     if (timing < 0) continue;
     const pair = lines[timing].split('-->');
@@ -134,7 +134,7 @@ function parseVtt(text) {
       return m ? Number(m[1] || 0) * 3600 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 1000 : NaN;
     };
     const start = parse(pair[0]), end = parse(pair[1]);
-    const body = lines.slice(timing + 1).join(' ').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\\s+/g, ' ').trim();
+    const body = lines.slice(timing + 1).join(' ').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim();
     if (Number.isFinite(start) && Number.isFinite(end) && end > start && body) cues.push({ start, end, text: body });
   }
   return cues;
@@ -149,13 +149,13 @@ function writeClipSrt(cues, start, end, file) {
   if (!selected.length) return 0;
   const content = selected.map((c, i) => {
     const a = Math.max(0, c.start - start), b = Math.max(a + 0.25, Math.min(end, c.end) - start);
-    return (i + 1) + '\\n' + srtStamp(a) + ' --> ' + srtStamp(b) + '\\n' + c.text;
-  }).join('\\n\\n') + '\\n';
+    return (i + 1) + '\n' + srtStamp(a) + ' --> ' + srtStamp(b) + '\n' + c.text;
+  }).join('\n\n') + '\n';
   fs.writeFileSync(file, content, 'utf8');
   return selected.length;
 }
 function ffmpegSubtitlePath(file) {
-  return path.resolve(file).replace(/\\\\/g, '/').replace(/^([A-Za-z]):/, '$1\\\\:').replace(/'/g, "\\\\'");
+  return path.resolve(file).replace(/\\/g, '/').replace(/^([A-Za-z]):/, '$1\\:').replace(/'/g, "\\'");
 }
 
 ipcMain.handle('choose-folder', async () => {
@@ -260,9 +260,9 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
             '-t', String(sampleLength), '-af', 'volumedetect',
             '-vf', "select='gt(scene,0.20)',showinfo", '-f', 'null', '-'
           ], () => {});
-          const mean = Number((result.stderr.match(/mean_volume:\s*(-?[\\d.]+) dB/) || [])[1] || -60);
-          const peaks = Number((result.stderr.match(/max_volume:\s*(-?[\\d.]+) dB/) || [])[1] || -60);
-          const scenes = [...result.stderr.matchAll(/pts_time:([\\d.]+)/g)].length;
+          const mean = Number((result.stderr.match(/mean_volume:\s*(-?[\d.]+) dB/) || [])[1] || -60);
+          const peaks = Number((result.stderr.match(/max_volume:\s*(-?[\d.]+) dB/) || [])[1] || -60);
+          const scenes = [...result.stderr.matchAll(/pts_time:([\d.]+)/g)].length;
           samples.push({ start: at, score: Math.max(0, Math.min(99, Math.round((mean + 60) * 0.9 + (peaks + 60) * 0.35 + scenes * 9))), scenes, mean, peaks });
         } catch {
           samples.push({ start: at, score: 0, scenes: 0, mean: -60, peaks: -60 });
@@ -282,7 +282,7 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
       const spoken = captions.filter(c => c.end > start && c.start < end);
       const words = spoken.map(c => c.text).join(' ').toLowerCase();
       const speechPoints = Math.min(24, spoken.length * 1.8);
-      const reactionPoints = /\\b(вау|ого|нет|да ладно|серьёзно|жесть|ах|лол|wow|omg|no way|let's go|nice|gg)\\b/i.test(words) ? 12 : 0;
+      const reactionPoints = /\b(вау|ого|нет|да ладно|серьёзно|жесть|ах|лол|wow|omg|no way|let's go|nice|gg)\b/i.test(words) ? 12 : 0;
       return { ...sample, start, length: Math.min(42, duration), score: Math.min(99, sample.score + speechPoints + reactionPoints), subtitleCues: spoken.length };
     }).sort((a, b) => b.score - a.score);
     const candidates = [];
