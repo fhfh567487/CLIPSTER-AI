@@ -185,20 +185,53 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
     const directResult = await runProcess(toolPath('yt-dlp'), ['--no-playlist', '-g', '-f', 'best', rawUrl], () => {});
     const streamUrl = directResult.stdout.trim().split(/\r?\n/).filter(Boolean)[0];
     if (!streamUrl || !/^https?:\/\//i.test(streamUrl)) throw new Error('Платформа не выдала прямой адрес видеопотока.');
-    send('analysis-state', { running: true, message: 'Слушаем поток и ищем активные участки…', progress: 18 });
-    const audio = await runProcess(toolPath('ffmpeg'), ['-hide_banner', '-nostats', '-i', streamUrl, '-vn', '-af', 'silencedetect=noise=-34dB:d=1.0', '-f', 'null', '-'], () => {});
-    send('analysis-state', { running: true, message: 'Просматриваем видеопоток и ищем смены сцен…', progress: 48 });
-    let sceneResult = { stderr: '' };
-    try {
-      sceneResult = await runProcess(toolPath('ffmpeg'), ['-hide_banner', '-nostats', '-i', streamUrl, '-an', '-vf', "select='gt(scene,0.28)',showinfo", '-f', 'null', '-'], () => {});
-    } catch (e) { sceneResult.stderr = e.message; }
-    const sceneTimes = [...sceneResult.stderr.matchAll(/pts_time:([\d.]+)/g)].map(m => Number(m[1]));
-    const active = parseSilence(audio.stderr, duration);
-    const candidates = makeCandidates(active, sceneTimes, duration);
-    if (!candidates.length) {
-      const count = Math.min(5, Math.max(1, Math.floor(duration / 90)));
-      for (let i = 0; i < count; i++) candidates.push({ start: Math.max(0, duration * (i + 0.5) / count - 18), length: Math.min(36, duration), score: 50, scenes: 0 });
+    // Fast scan: sample short windows across the VOD using HTTP range seeks.
+    // This avoids decoding the entire three-hour stream in real time.
+    const scanStarted = Date.now();
+    const sampleCount = 30;
+    const sampleLength = 6;
+    const sampleTimes = Array.from({ length: sampleCount }, (_, i) =>
+      Math.max(0, Math.min(duration - sampleLength, (i + 0.5) * duration / sampleCount))
+    );
+    const samples = [];
+    let cursor = 0;
+    async function scanWorker() {
+      while (cursor < sampleTimes.length) {
+        const index = cursor++;
+        const at = sampleTimes[index];
+        try {
+          const result = await runProcess(toolPath('ffmpeg'), [
+            '-hide_banner', '-nostats', '-ss', at.toFixed(2), '-i', streamUrl,
+            '-t', String(sampleLength), '-af', 'volumedetect',
+            '-vf', "select='gt(scene,0.20)',showinfo", '-f', 'null', '-'
+          ], () => {});
+          const mean = Number((result.stderr.match(/mean_volume:\s*(-?[\\d.]+) dB/) || [])[1] || -60);
+          const peaks = Number((result.stderr.match(/max_volume:\s*(-?[\\d.]+) dB/) || [])[1] || -60);
+          const scenes = [...result.stderr.matchAll(/pts_time:([\\d.]+)/g)].length;
+          samples.push({ start: at, score: Math.max(0, Math.min(99, Math.round((mean + 60) * 0.9 + (peaks + 60) * 0.35 + scenes * 9))), scenes, mean, peaks });
+        } catch {
+          samples.push({ start: at, score: 0, scenes: 0, mean: -60, peaks: -60 });
+        }
+        const done = samples.length;
+        send('analysis-state', {
+          running: true,
+          message: 'Быстрый просмотр: проверено ' + done + ' из ' + sampleCount + ' участков…',
+          progress: 18 + Math.round(done / sampleCount * 42)
+        });
+      }
     }
+    await Promise.all(Array.from({ length: 4 }, () => scanWorker()));
+    const ranked = samples.sort((a, b) => b.score - a.score);
+    const candidates = [];
+    for (const sample of ranked) {
+      const candidate = { start: Math.max(0, sample.start - 18), length: Math.min(42, duration), score: sample.score, scenes: sample.scenes };
+      if (candidates.every(p => Math.abs(p.start - candidate.start) > 55)) candidates.push(candidate);
+      if (candidates.length >= 5) break;
+    }
+    candidates.sort((a, b) => a.start - b.start);
+    if (!candidates.length) throw new Error('Не удалось найти подходящие фрагменты в видеопотоке.');
+    const scanSeconds = Math.round((Date.now() - scanStarted) / 1000);
+    send('analysis-state', { running: true, message: 'Поиск завершён за ' + scanSeconds + ' сек. Собираем до 5 лучших клипов…', progress: 62 });
     send('analysis-state', { running: true, message: 'Загружаем только выбранные фрагменты и собираем клипы…', progress: 70 });
     const clips = [];
     for (let i = 0; i < candidates.length; i++) {
@@ -217,7 +250,7 @@ ipcMain.handle('analyze-video', async (_event, rawUrl) => {
         throw new Error('Не удалось вырезать фрагмент ' + (i + 1) + ': ' + error.message);
       }
       clips.push({ name: path.basename(out), path: out, start: timeLabel(c.start), end: timeLabel(c.start + c.length), score: c.score, scenes: c.scenes });
-      send('analysis-state', { running: true, message: 'Готово клипов: ' + clips.length + ' из ' + candidates.length, progress: 70 + Math.round((i + 1) / candidates.length * 28) });
+      send('analysis-state', { running: true, message: 'Готово клипов: ' + clips.length + ' из ' + candidates.length, progress: 62 + Math.round((i + 1) / candidates.length * 36) });
     }
     fs.rmSync(tempDir, { recursive: true, force: true });
     fs.writeFileSync(path.join(jobDir, 'highlights.json'), JSON.stringify({ source: rawUrl, title: info.title || '', duration, clips, sourceDownloadedInFull: false }, null, 2), 'utf8');
