@@ -79,8 +79,7 @@ private fun ClipsterApp(activity: ComponentActivity) {
                 }
             }
             Spacer(Modifier.height(28.dp))
-            Text("Твои лучшие моменты.
-Прямо на телефоне.", fontSize = 29.sp, lineHeight = 35.sp,
+            Text("Твои лучшие моменты.\\nПрямо на телефоне.", fontSize = 29.sp, lineHeight = 35.sp,
                 fontWeight = FontWeight.Bold, color = Color.White)
             Spacer(Modifier.height(8.dp))
             Text("Видео не загружается на сервер. Анализ и экспорт выполняются на Galaxy.",
