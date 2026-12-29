@@ -28,7 +28,8 @@
         "to": "tools",
         "filter": [
           "yt-dlp.exe",
-          "ffmpeg.exe"
+          "ffmpeg.exe",
+          "TwitchDownloaderCLI.exe"
         ]
       }
     ],
